@@ -84,6 +84,22 @@ describe("MetricsRecorder.summary validation", () => {
     expect(summary.estimatedTokensBefore).toBe(300);
     expect(summary.estimatedTokensSaved).toBe(180);
   });
+
+  test("skips unknown and prototype-property kinds instead of corrupting byKind", async () => {
+    const path = await tmpFile(
+      "events-proto.jsonl",
+      [
+        JSON.stringify({ kind: "toString", estimatedTokensBefore: 100, estimatedTokensAfter: 50 }),
+        JSON.stringify({ kind: "__proto__", estimatedTokensBefore: 100, estimatedTokensAfter: 50 }),
+        JSON.stringify({ kind: "tool-schema", estimatedTokensBefore: 200, estimatedTokensAfter: 80 }),
+      ].join("\n"),
+    );
+
+    const summary = await new MetricsRecorder(path).summary();
+    expect(summary.events).toBe(1);
+    expect(summary.skippedLines).toBe(2);
+    expect(summary.estimatedTokensSaved).toBe(120);
+  });
 });
 
 describe("MetricsRecorder.summary token split", () => {

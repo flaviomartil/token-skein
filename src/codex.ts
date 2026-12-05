@@ -8,17 +8,25 @@ export interface CodexIntegrationSnippets {
   hooksJson: string;
 }
 
+function formatHost(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, `'"'"'`)}'`;
+}
+
 export function codexIntegrationSnippets(config: TokenSkeinConfig): CodexIntegrationSnippets {
   const projectRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const cli = resolve(projectRoot, "src", "cli.ts");
-  const baseUrl = `http://${config.host}:${config.port}/v1`;
+  const baseUrl = `http://${formatHost(config.host)}:${config.port}/v1`;
   const configToml = [
     '# Select this provider globally or inside a Codex profile:',
     'model_provider = "token_skein"',
     "",
     "[model_providers.token_skein]",
     'name = "TokenSkein local proxy"',
-    `base_url = "${baseUrl}"`,
+    `base_url = ${JSON.stringify(baseUrl)}`,
     'env_key = "OPENAI_API_KEY"',
     'wire_api = "responses"',
     "requires_openai_auth = false",
@@ -37,7 +45,7 @@ export function codexIntegrationSnippets(config: TokenSkeinConfig): CodexIntegra
             hooks: [
               {
                 type: "command",
-                command: `bun ${JSON.stringify(cli)} hook codex`,
+                command: `bun ${shellQuote(cli)} hook codex`,
                 timeout: 10,
               },
             ],

@@ -1,5 +1,5 @@
 import { byteLength, countTextTokens } from "./tokenizer.ts";
-import { compactRecoverably } from "./compact/text.ts";
+import { compactRecoverably, redactSecrets } from "./compact/text.ts";
 import { compactToolSchemas } from "./compact/tools.ts";
 import { modelAllowsVision, renderTextPages, visionIsProfitable } from "./compact/image.ts";
 import { applyReasoningEffort, classifyEffort, latestUserText } from "./routing.ts";
@@ -146,7 +146,7 @@ export async function optimizeResponsesRequest(
         byteLength(original) >= config.vision.minimumBytes &&
         modelAllowsVision(model, config.vision)
       ) {
-        const pages = renderTextPages(original, config.vision.maximumPages);
+        const pages = renderTextPages(redactSecrets(original), config.vision.maximumPages);
         if (pages.length > 0 && visionIsProfitable(original, pages.length, config.vision)) {
           item.output = compacted.text;
           nextInput.push(item, imageMessage(compacted.reference ?? "skein:unknown", pages));

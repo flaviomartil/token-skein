@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { renderTextPages, visionIsProfitable } from "../src/compact/image.ts";
-import { compactRecoverably } from "../src/compact/text.ts";
+import { compactRecoverably, redactSecrets } from "../src/compact/text.ts";
 import { compactToolSchemas } from "../src/compact/tools.ts";
 import { ContextStore } from "../src/store.ts";
 import { countTextTokens } from "../src/tokenizer.ts";
@@ -64,5 +64,51 @@ describe("context compaction", () => {
     expect(pages.length).toBeGreaterThan(0);
     expect(pages[0]?.dataUrl).toStartWith("data:image/png;base64,");
     expect(visionIsProfitable(text, pages.length, config.vision)).toBeTrue();
+  });
+
+  test("redacts JSON, token, key, JWT, and URL secrets in compacted views while keeping archive exact", async () => {
+    const config = await testConfig();
+    const store = new ContextStore(config.storeDirectory);
+    const secretVal = "synthetic_secret_value_99999";
+    const fakeGh = ["ghp", "_", "A".repeat(20)].join("");
+    const fakeAws = ["AKIA", "0".repeat(16)].join("");
+    const fakeJwt = ["eyJ", "a".repeat(14), ".eyJ", "b".repeat(14), ".", "c".repeat(14)].join("");
+    const fakePem = [
+      ["-----BEGIN ", "PRIVATE KEY-----"].join(""),
+      "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgw",
+      ["-----END ", "PRIVATE KEY-----"].join(""),
+    ].join("\n");
+    const fakeUrl = ["postgres", "://admin:", secretVal, "@db.example.invalid/app"].join("");
+
+    const jsonPayload = JSON.stringify({
+      api_key: secretVal,
+      password: secretVal,
+      access_token: secretVal,
+      count: 42,
+      note: "ok",
+    });
+    const jsonCompacted = await compactRecoverably(jsonPayload, store, {
+      kind: "test_secret_json",
+      maximumLines: 30,
+      ttlSeconds: 60,
+    });
+    expect(jsonCompacted.text).not.toContain(secretVal);
+    expect(jsonCompacted.text).toContain("[REDACTED]");
+    expect(await store.retrieve(jsonCompacted.reference!)).toBe(jsonPayload);
+
+    const textPayload = [
+      `"api_key": "${secretVal}"`,
+      `gh=${fakeGh}`,
+      `aws=${fakeAws}`,
+      `jwt=${fakeJwt}`,
+      `db=${fakeUrl}`,
+      fakePem,
+    ].join("\n");
+    const redacted = redactSecrets(textPayload);
+    expect(redacted).not.toContain(secretVal);
+    expect(redacted).not.toContain(fakeGh);
+    expect(redacted).not.toContain(fakeAws);
+    expect(redacted).not.toContain(fakeJwt);
+    expect(redacted).not.toContain("MIIEvgIBADAN");
   });
 });

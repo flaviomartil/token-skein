@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -77,7 +77,8 @@ async function pathExists(path: string): Promise<boolean> {
 async function atomicWrite(path: string, content: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tempPath = `${path}.tmp-${randomUUID()}`;
-  await writeFile(tempPath, content, "utf8");
+  await writeFile(tempPath, content, { encoding: "utf8", mode: 0o600 });
+  await chmod(tempPath, 0o600);
   await rename(tempPath, path);
 }
 
@@ -246,9 +247,13 @@ export interface Report {
 
 type ProxyStatus = "up" | "not-running" | "unhealthy";
 
+function formatHost(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+}
+
 async function proxyStatus(config: TokenSkeinConfig): Promise<ProxyStatus> {
   try {
-    const response = await fetch(`http://${config.host}:${config.port}/health`, {
+    const response = await fetch(`http://${formatHost(config.host)}:${config.port}/health`, {
       signal: AbortSignal.timeout(500),
     });
     if (!response.ok) return "unhealthy";
@@ -300,7 +305,7 @@ export async function verify(config: TokenSkeinConfig, options: InstallOptions =
   const tomlContent = await readFileOrEmpty(paths.configToml);
   const hasProvider =
     tomlContent.includes("[model_providers.token_skein]") &&
-    tomlContent.includes(`http://${config.host}:${config.port}/v1`);
+    tomlContent.includes(`http://${formatHost(config.host)}:${config.port}/v1`);
   checks.push({
     name: "config-toml",
     ok: hasProvider,

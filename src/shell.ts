@@ -8,9 +8,11 @@ import { byteLength, countTextTokens } from "./tokenizer.ts";
 import type { TokenSkeinConfig, JsonObject } from "./types.ts";
 
 const UNSAFE_COMMAND = /(?:^|\s)(?:rm|mv|cp|chmod|chown|sudo|dd|mkfs|kill|pkill|git\s+(?:push|reset|clean|checkout|switch|commit|merge|rebase)|docker\s+(?:rm|rmi|stop|kill)|kubectl\s+(?:delete|apply)|terraform\s+apply)(?:\s|$)/i;
-const SHELL_CONTROL = /[\n\r;&|><`]|\$\(/;
+const SHELL_CONTROL = /[\x00-\x08\x0a-\x1f\x7f;&|><`$(){}]/;
 const SAFE_COMMAND = /^\s*(?:git\s+(?:status|diff|log|show|rev-parse)\b|rg\b|grep\b|find\b|ls\b|tree\b|wc\b|cat\b|head\b|tail\b)/i;
-const UNSAFE_READ_OPTIONS = /(?:^|\s)(?:--pre(?:=|\s|$)|--ext-diff\b|--textconv\b|--output(?:=|\s)|-o(?:\s|$)|-(?:exec|execdir|ok|okdir|delete|fls|fprint|fprintf)\b)/i;
+const SAFE_BINARIES = new Set(["rg", "grep", "find", "ls", "tree", "wc", "cat", "head", "tail"]);
+const SAFE_GIT_SUBCOMMANDS = new Set(["status", "diff", "log", "show", "rev-parse"]);
+const UNSAFE_OPTION_TOKEN = /^(?:--pre(?:=|$)|--pre-glob(?:=|$)|--ext-diff(?:=|$)|--textconv(?:=|$)|--output(?:-directory)?(?:=|$)|--?(?:exec|execdir|ok|okdir|delete|fls|fprint0?|fprintf)(?:=|$))/i;
 
 function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'"'"'`)}'`;
@@ -26,22 +28,117 @@ export function shellSpawnArgs(command: string): string[] {
   return ["/usr/bin/env", "zsh", "-f", "-c", command];
 }
 
-export function commandIsSafeToRewrite(command: string): boolean {
+export function parseSafeShellTokens(command: string): string[] | null {
+  if (!command || SHELL_CONTROL.test(command)) return null;
+  const tokens: string[] = [];
+  let current = "";
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+
+  for (let index = 0; index < command.length; index += 1) {
+    const ch = command[index]!;
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null;
+      } else if (ch === "\\") {
+        const next = command[index + 1];
+        if (next === undefined) return null;
+        if (next === '"' || next === "\\") {
+          current += next;
+          index += 1;
+        } else {
+          current += ch;
+        }
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === " " || ch === "\t") {
+      if (inToken) {
+        tokens.push(current);
+        current = "";
+        inToken = false;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = command[index + 1];
+      if (next === undefined) return null;
+      current += next;
+      inToken = true;
+      index += 1;
+      continue;
+    }
+    current += ch;
+    inToken = true;
+  }
+
+  if (quote !== null) return null;
+  if (inToken) tokens.push(current);
+  return tokens;
+}
+
+function tokenHasUnsafeOption(binary: string, token: string): boolean {
+  if (UNSAFE_OPTION_TOKEN.test(token)) return true;
+  if (/^-o/.test(token)) return true;
+  if (binary === "tree" && /^-[a-zA-Z]*o/.test(token)) return true;
+  return false;
+}
+
+function validateSafeCommand(command: string, allowRtk: boolean): boolean {
   if (!command || SHELL_CONTROL.test(command)) return false;
   if (UNSAFE_COMMAND.test(command)) return false;
-  if (UNSAFE_READ_OPTIONS.test(command)) return false;
   if (/token-skein|src\/cli\.ts\s+shell/.test(command)) return false;
-  return SAFE_COMMAND.test(command);
+
+  const trimmed = command.trimStart();
+  const rawUnderlying = allowRtk && trimmed.startsWith("rtk ") ? trimmed.slice(4) : trimmed;
+  if (!SAFE_COMMAND.test(rawUnderlying)) return false;
+
+  const tokens = parseSafeShellTokens(command);
+  if (!tokens || tokens.length === 0) return false;
+  if (tokens.some((token) => /token-skein/i.test(token))) return false;
+
+  const underlying = allowRtk && tokens[0] === "rtk" ? tokens.slice(1) : tokens;
+  const binary = underlying[0]?.toLowerCase();
+  if (!binary) return false;
+
+  let args: string[];
+  if (binary === "git") {
+    const subcommand = underlying[1]?.toLowerCase();
+    if (!subcommand || !SAFE_GIT_SUBCOMMANDS.has(subcommand)) return false;
+    args = underlying.slice(2);
+  } else if (SAFE_BINARIES.has(binary)) {
+    args = underlying.slice(1);
+  } else {
+    return false;
+  }
+
+  for (const arg of args) {
+    if (tokenHasUnsafeOption(binary, arg)) return false;
+  }
+  return true;
+}
+
+export function commandIsSafeToRewrite(command: string): boolean {
+  return validateSafeCommand(command, false);
 }
 
 export function commandIsSafeToRun(command: string): boolean {
-  if (!command || SHELL_CONTROL.test(command)) return false;
-  if (UNSAFE_COMMAND.test(command)) return false;
-  if (UNSAFE_READ_OPTIONS.test(command)) return false;
-  if (/token-skein|src\/cli\.ts\s+shell/.test(command)) return false;
-  const trimmed = command.trimStart();
-  const underlying = trimmed.startsWith("rtk ") ? trimmed.slice(4) : trimmed;
-  return SAFE_COMMAND.test(underlying);
+  return validateSafeCommand(command, true);
 }
 
 export function rewriteWithRtk(command: string): string | null {
@@ -52,7 +149,7 @@ export function rewriteWithRtk(command: string): string | null {
   });
   if (result.exitCode !== 0) return null;
   const rewritten = result.stdout.toString("utf8").trim();
-  return rewritten.startsWith("rtk ") && !SHELL_CONTROL.test(rewritten) ? rewritten : null;
+  return rewritten.startsWith("rtk ") && commandIsSafeToRun(rewritten) ? rewritten : null;
 }
 
 export interface CodexHookInput {

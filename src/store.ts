@@ -10,6 +10,7 @@ const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
 
 const HASH_PATTERN = /^[a-f0-9]{24}$/i;
+const PREFIX_PATTERN = /^[a-f0-9]{2}$/i;
 
 function normalizedReference(reference: string): string {
   return reference.replace(/^skein:/i, "").toLowerCase();
@@ -61,9 +62,13 @@ export class ContextStore {
     };
     const path = objectPathFor(this.directory, reference);
     const tempPath = `${path}.tmp-${randomUUID()}`;
+    const objectsDir = join(this.directory, "objects");
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await chmod(this.directory, 0o700);
+    await chmod(objectsDir, 0o700);
     await chmod(dirname(path), 0o700);
     await writeFile(tempPath, await gzipAsync(JSON.stringify(entry)), { mode: 0o600 });
+    await chmod(tempPath, 0o600);
     await rename(tempPath, path);
     if (this.maxBytes) await this.enforceQuota();
     return entry;
@@ -135,16 +140,17 @@ export class ContextStore {
     let bytes = 0;
     let expired = 0;
     try {
-      for (const prefix of await readdir(root)) {
-        const directory = join(root, prefix);
+      for (const entry of await readdir(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !PREFIX_PATTERN.test(entry.name)) continue;
+        const directory = join(root, entry.name);
         for (const file of await readdir(directory)) {
           if (!file.endsWith(".json.gz")) continue;
           const stem = file.slice(0, -8);
           if (!HASH_PATTERN.test(stem)) continue;
           entries += 1;
           bytes += (await stat(join(directory, file))).size;
-          const entry = await this.get(`skein:${stem}`, true, false);
-          if (entry && Date.parse(entry.expiresAt) <= Date.now()) expired += 1;
+          const stored = await this.get(`skein:${stem}`, true, false);
+          if (stored && Date.parse(stored.expiresAt) <= Date.now()) expired += 1;
         }
       }
     } catch (error) {
@@ -158,15 +164,16 @@ export class ContextStore {
     const root = join(this.directory, "objects");
     let removed = 0;
     try {
-      for (const prefix of await readdir(root)) {
-        const directory = join(root, prefix);
+      for (const entry of await readdir(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !PREFIX_PATTERN.test(entry.name)) continue;
+        const directory = join(root, entry.name);
         for (const file of await readdir(directory)) {
           if (!file.endsWith(".json.gz")) continue;
           const stem = file.slice(0, -8);
           if (!HASH_PATTERN.test(stem)) continue;
           const reference = `skein:${stem}`;
-          const entry = await this.get(reference, true, false);
-          if (entry && Date.parse(entry.expiresAt) <= Date.now() && (await this.remove(reference))) {
+          const stored = await this.get(reference, true, false);
+          if (stored && Date.parse(stored.expiresAt) <= Date.now() && (await this.remove(reference))) {
             removed += 1;
           }
         }
@@ -184,8 +191,9 @@ export class ContextStore {
     const root = join(this.directory, "objects");
     const files: { reference: string; size: number; mtimeMs: number }[] = [];
     try {
-      for (const prefix of await readdir(root)) {
-        const directory = join(root, prefix);
+      for (const entry of await readdir(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !PREFIX_PATTERN.test(entry.name)) continue;
+        const directory = join(root, entry.name);
         for (const file of await readdir(directory)) {
           if (!file.endsWith(".json.gz")) continue;
           const stem = file.slice(0, -8);

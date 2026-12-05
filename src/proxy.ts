@@ -23,8 +23,45 @@ export function isLoopbackHost(host: string): boolean {
   if (normalized === "localhost" || normalized === "::1" || normalized === "0:0:0:0:0:0:0:1") return true;
   if (normalized === "::ffff:127.0.0.1") return true;
   const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(normalized);
-  if (ipv4) return Number(ipv4[1]) === 127;
+  if (ipv4) {
+    const octets = ipv4.slice(1).map(Number);
+    return octets.every((octet) => octet >= 0 && octet <= 255) && octets[0] === 127;
+  }
   return false;
+}
+
+export function resolveUpstreamUrl(upstreamBase: string, incomingUrl: URL): URL | null {
+  let base: URL;
+  try {
+    base = new URL(upstreamBase);
+  } catch {
+    return null;
+  }
+  if (base.protocol !== "http:" && base.protocol !== "https:") return null;
+  if (
+    !incomingUrl.pathname.startsWith("/") ||
+    incomingUrl.pathname.startsWith("//") ||
+    incomingUrl.pathname.includes("\\") ||
+    /[\x00-\x1f\x7f]/.test(incomingUrl.pathname)
+  ) {
+    return null;
+  }
+  const target = new URL(`${incomingUrl.pathname}${incomingUrl.search}`, base);
+  if (target.origin !== base.origin || target.protocol !== base.protocol) {
+    return null;
+  }
+  return target;
+}
+
+function sanitizedUpstream(upstreamBase: string): string {
+  try {
+    const parsed = new URL(upstreamBase);
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.pathname === "/" ? parsed.origin : `${parsed.origin}${parsed.pathname}`;
+  } catch {
+    return upstreamBase;
+  }
 }
 
 export function loopbackEnforcement(
@@ -84,16 +121,28 @@ function effortHeader(value: string | null): ReasoningEffort | undefined {
 
 function upstreamHeaders(request: Request): Headers {
   const headers = new Headers(request.headers);
+  const connectionTokens = (request.headers.get("connection") ?? "")
+    .split(",")
+    .map((token) => token.trim().toLowerCase())
+    .filter(Boolean);
   for (const key of [
     "host",
     "content-length",
     "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
     "accept-encoding",
     "x-token-skein-bypass",
     "x-token-skein-vision",
     "x-token-skein-style",
     "x-token-skein-effort",
     "x-token-skein-fixture",
+    ...connectionTokens,
   ]) {
     headers.delete(key);
   }
@@ -115,16 +164,21 @@ function clampMaxChars(value: unknown): number {
   return Math.min(Math.floor(value), 500_000);
 }
 
+const REFERENCE_PATTERN = /^(?:skein:)?[a-f0-9]{24}$/i;
+
 function authorizeRequest(request: Request): Response | null {
   const expected = process.env.TOKEN_SKEIN_AUTH_TOKEN;
   if (expected === undefined) return null;
-  if (expected === "") {
+  if (expected.trim() === "") {
     console.error("token-skein: TOKEN_SKEIN_AUTH_TOKEN is set but empty; denying protected endpoints.");
     return json({ error: "Unauthorized." }, 401);
   }
   const header = request.headers.get("authorization") ?? "";
   const match = /^Bearer\s+(.*)$/is.exec(header);
   const presented = match?.[1] ?? "";
+  if (!match || presented.length === 0) {
+    return json({ error: "Unauthorized." }, 401);
+  }
   const presentedHash = createHash("sha256").update(presented).digest();
   const expectedHash = createHash("sha256").update(expected).digest();
   if (timingSafeEqual(presentedHash, expectedHash)) return null;
@@ -149,6 +203,9 @@ async function handleRetrieve(request: Request, store: ContextStore, limit: numb
   if (typeof record.reference !== "string") {
     return json({ error: "reference is required." }, 400);
   }
+  if (!REFERENCE_PATTERN.test(record.reference)) {
+    return json({ error: "Invalid context reference." }, 400);
+  }
   const content = await store.retrieve(
     record.reference,
     typeof record.query === "string" ? record.query : undefined,
@@ -172,7 +229,10 @@ async function forward(
   }
 
   const incomingUrl = new URL(request.url);
-  const upstreamUrl = new URL(`${incomingUrl.pathname}${incomingUrl.search}`, config.upstream);
+  const upstreamUrl = resolveUpstreamUrl(config.upstream, incomingUrl);
+  if (!upstreamUrl) {
+    return json({ error: "Invalid request path." }, 400);
+  }
   const isResponses = request.method === "POST" && incomingUrl.pathname.endsWith("/responses");
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
 
@@ -337,8 +397,27 @@ export function createStore(config: TokenSkeinConfig): ContextStore {
 
 export async function startProxy(overrides?: Partial<TokenSkeinConfig>): Promise<ReturnType<typeof Bun.serve>> {
   const config = await loadConfig(overrides);
+  let parsedUpstream: URL;
+  try {
+    parsedUpstream = new URL(config.upstream);
+  } catch {
+    throw new Error(`Invalid token-skein upstream URL: "${config.upstream}".`);
+  }
+  if (parsedUpstream.protocol !== "http:" && parsedUpstream.protocol !== "https:") {
+    throw new Error(
+      `Unsupported token-skein upstream protocol "${parsedUpstream.protocol}"; only http: and https: are allowed.`,
+    );
+  }
   const decision = loopbackEnforcement(config.host, process.env.TOKEN_SKEIN_ALLOW_REMOTE === "1");
   if (!decision.allowed) throw new Error(decision.reason);
+  if (!isLoopbackHost(config.host)) {
+    const token = process.env.TOKEN_SKEIN_AUTH_TOKEN;
+    if (!token || token.trim() === "") {
+      throw new Error(
+        `token-skein refuses to bind to non-loopback host "${config.host}" without a non-empty TOKEN_SKEIN_AUTH_TOKEN.`,
+      );
+    }
+  }
   const store = createStore(config);
   const metrics = new MetricsRecorder(config.eventsPath);
   const usage = new UsageRecorder(config.economics.usagePath);
@@ -350,9 +429,15 @@ export async function startProxy(overrides?: Partial<TokenSkeinConfig>): Promise
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/health") {
-        return json({ status: "ok", service: "token-skein", upstream: config.upstream });
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          return json({ error: "Method not allowed." }, 405);
+        }
+        return json({ status: "ok", service: "token-skein", upstream: sanitizedUpstream(config.upstream) });
       }
-      if (url.pathname === "/v1/token-skein/stats" && request.method === "GET") {
+      if (url.pathname === "/v1/token-skein/stats") {
+        if (request.method !== "GET") {
+          return json({ error: "Method not allowed." }, 405);
+        }
         const denied = authorizeRequest(request);
         if (denied) return denied;
         return json({
@@ -361,10 +446,16 @@ export async function startProxy(overrides?: Partial<TokenSkeinConfig>): Promise
           store: await store.stats(),
         });
       }
-      if (url.pathname === "/v1/token-skein/retrieve" && request.method === "POST") {
+      if (url.pathname === "/v1/token-skein/retrieve") {
+        if (request.method !== "POST") {
+          return json({ error: "Method not allowed." }, 405);
+        }
         const denied = authorizeRequest(request);
         if (denied) return denied;
         return handleRetrieve(request, store, config.limits.maxRequestBytes);
+      }
+      if (url.pathname === "/v1/token-skein" || url.pathname.startsWith("/v1/token-skein/")) {
+        return json({ error: "Not found." }, 404);
       }
       return forward(request, config, store, metrics, usage, cfgHash);
     },

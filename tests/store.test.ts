@@ -60,6 +60,7 @@ describe("ContextStore", () => {
     const strayPath = join(strayDirectory, "not-a-valid-hash.json.gz");
     await mkdir(strayDirectory, { recursive: true });
     await writeFile(strayPath, "garbage");
+    await writeFile(join(config.storeDirectory, "objects", ".DS_Store"), "stray");
 
     const stats = await store.stats();
     expect(stats.entries).toBe(1);

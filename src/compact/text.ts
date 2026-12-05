@@ -2,10 +2,28 @@ import { byteLength, countTextTokens } from "../tokenizer.ts";
 import { ContextStore } from "../store.ts";
 import type { CompactionResult, JsonValue } from "../types.ts";
 
-const SECRET_PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{12,}\b/g,
-  /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi,
-  /\b([A-Z0-9_-]*(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|AUTH)[A-Z0-9_-]*)\s*[:=]\s*([^\s,}]+)/gi,
+const SENSITIVE_KEY_NAME =
+  /(?:api[_-]?key|(?:access|refresh|auth|id|bearer|session|api)[_-]?token|(?:^|[_-])token$|secret|password|passwd|credential|authorization|(?:^|[_-])auth(?:[_-](?:header|key|token|secret))?$|private[_-]?key)/i;
+
+const SECRET_REPLACEMENTS: readonly [RegExp, string][] = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED PRIVATE KEY]"],
+  [/\bsk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}\b/g, "sk-[REDACTED]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b/g, "[REDACTED_GH_TOKEN]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GH_TOKEN]"],
+  [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]"],
+  [/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[REDACTED_API_KEY]"],
+  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED_TOKEN]"],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED_JWT]"],
+  [/\b((?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/)[^/\s:@]+:[^/\s@]+@/gi, "$1[REDACTED]@"],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}/gi, "$1 [REDACTED]"],
+  [
+    /"([A-Za-z0-9_-]{0,64}(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|PRIVATE[_-]?KEY)[A-Za-z0-9_-]{0,64})"\s*:\s*"([^"]+)"/gi,
+    '"$1": "[REDACTED]"',
+  ],
+  [
+    /\b([A-Za-z0-9_-]{0,64}(?:API[_-]?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|PRIVATE[_-]?KEY)[A-Za-z0-9_-]{0,64})\s*[:=]\s*([^\s,}"']+)/gi,
+    "$1=[REDACTED]",
+  ],
 ];
 
 const EXACT_PATTERNS = [
@@ -17,11 +35,11 @@ const EXACT_PATTERNS = [
   /\b(?:ERR|E)[A-Z0-9_]{2,}\b/g,
 ];
 
-function redactSecrets(text: string): string {
+export function redactSecrets(text: string): string {
   let output = text;
-  output = output.replace(SECRET_PATTERNS[0]!, "sk-[REDACTED]");
-  output = output.replace(SECRET_PATTERNS[1]!, "$1 [REDACTED]");
-  output = output.replace(SECRET_PATTERNS[2]!, "$1=[REDACTED]");
+  for (const [pattern, replacement] of SECRET_REPLACEMENTS) {
+    output = output.replace(pattern, replacement);
+  }
   return output;
 }
 
@@ -50,7 +68,14 @@ function valueShape(value: unknown, depth = 0): unknown {
   }
   if (value && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>);
-    return Object.fromEntries(entries.slice(0, 80).map(([key, child]) => [key, valueShape(child, depth + 1)]));
+    return Object.fromEntries(
+      entries.slice(0, 80).map(([key, child]) => [
+        key,
+        typeof child === "string" && SENSITIVE_KEY_NAME.test(key)
+          ? "[REDACTED]"
+          : valueShape(child, depth + 1),
+      ]),
+    );
   }
   if (typeof value === "string") return value.length <= 120 ? redactSecrets(value) : `[string:${value.length}]`;
   return value;

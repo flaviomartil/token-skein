@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { aggregate, parseEventLine } from "../src/dashboard/aggregate.ts";
-import { buildSummary } from "../src/dashboard.ts";
+import { buildSummary, startDashboard } from "../src/dashboard.ts";
 
 const fixtureLines = [
   JSON.stringify({
@@ -212,5 +212,54 @@ describe("dashboard buildSummary reads usage.jsonl", () => {
     expect(summary.tokens.total.tokensSaved).toBe(180);
     expect(summary.tokens.total.tokensAdded).toBe(160);
     expect(summary.usageSkippedLines).toBe(1);
+  });
+
+  test("aggregate safely handles prototype-property model names without corruption", () => {
+    const summary = aggregate([
+      JSON.stringify({
+        timestamp: "2026-07-01T10:00:00.000Z",
+        kind: "tool-schema",
+        source: "proxy",
+        originalBytes: 100,
+        optimizedBytes: 50,
+        estimatedTokensBefore: 30,
+        estimatedTokensAfter: 10,
+        model: "toString",
+      }),
+      JSON.stringify({
+        timestamp: "2026-07-01T10:01:00.000Z",
+        kind: "tool-schema",
+        source: "proxy",
+        originalBytes: 100,
+        optimizedBytes: 50,
+        estimatedTokensBefore: 30,
+        estimatedTokensAfter: 10,
+        model: "constructor",
+      }),
+    ]);
+    expect(summary.tokens.byModel["toString"]?.events).toBe(1);
+    expect(summary.tokens.byModel["toString"]?.tokensSaved).toBe(20);
+    expect(summary.tokens.byModel["constructor"]?.events).toBe(1);
+  });
+
+  test("dashboard serves security headers and rejects non-GET methods", async () => {
+    const savedPort = process.env.TOKEN_SKEIN_DASHBOARD_PORT;
+    process.env.TOKEN_SKEIN_DASHBOARD_PORT = "0";
+    const server = await startDashboard();
+    try {
+      const base = `http://127.0.0.1:${server.port}`;
+      const page = await fetch(`${base}/`);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("x-frame-options")).toBe("DENY");
+      expect(page.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
+
+      const badMethod = await fetch(`${base}/api/summary`, { method: "POST" });
+      expect(badMethod.status).toBe(405);
+    } finally {
+      server.stop(true);
+      if (savedPort === undefined) delete process.env.TOKEN_SKEIN_DASHBOARD_PORT;
+      else process.env.TOKEN_SKEIN_DASHBOARD_PORT = savedPort;
+    }
   });
 });

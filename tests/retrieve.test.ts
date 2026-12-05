@@ -79,7 +79,7 @@ describe("retrieve auth", () => {
     );
   });
 
-  test("fails closed when the token env is set but empty", async () => {
+  test("fails closed when the token env is set but empty or whitespace", async () => {
     process.env[AUTH_ENV] = "";
     await withProxy(
       () => {},
@@ -88,6 +88,27 @@ describe("retrieve auth", () => {
         expect(bare.status).toBe(401);
         const withEmptyBearer = await retrieve(base, { authorization: "Bearer " }, { reference: ABSENT_REFERENCE });
         expect(withEmptyBearer.status).toBe(401);
+      },
+    );
+    process.env[AUTH_ENV] = "   ";
+    await withProxy(
+      () => {},
+      async (base) => {
+        const response = await retrieve(base, { authorization: "Bearer    " }, { reference: ABSENT_REFERENCE });
+        expect(response.status).toBe(401);
+      },
+    );
+  });
+
+  test("returns 400 for malformed or traversal references instead of 500", async () => {
+    await withProxy(
+      () => {},
+      async (base) => {
+        for (const badRef of ["../../etc/passwd", "skein:not-hex", ""]) {
+          const response = await retrieve(base, {}, { reference: badRef });
+          expect(response.status).toBe(400);
+          expect(await response.json()).toEqual({ error: "Invalid context reference." });
+        }
       },
     );
   });

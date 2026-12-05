@@ -28,6 +28,7 @@ export const PRICE_CATALOG: Record<string, ModelPricing> = {
 };
 
 export function priceModel(model: string): ModelPricing | null {
+  if (!Object.hasOwn(PRICE_CATALOG, model)) return null;
   const pricing = PRICE_CATALOG[model];
   if (!pricing || !pricing.source) return null;
   return pricing;

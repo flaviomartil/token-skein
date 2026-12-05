@@ -66,7 +66,7 @@ function esc(s) {
 }
 
 function card(label, value, cls) {
-  return '<div class="card"><div class="label">' + esc(label) + '</div><div class="value ' + (cls || "") + '">' + esc(value) + "</div></div>";
+  return '<div class="card"><div class="label">' + esc(label) + '</div><div class="value ' + esc(cls || "") + '">' + esc(value) + "</div></div>";
 }
 
 function statTable(rows, title) {
@@ -74,7 +74,7 @@ function statTable(rows, title) {
   var head = "<tr><th>" + esc(title) + '</th><th class="num">Events</th><th class="num">Tokens before</th><th class="num">Tokens after</th><th class="num">Saved</th><th class="num">Saved %</th></tr>';
   var body = Object.keys(rows).sort().map(function (key) {
     var r = rows[key];
-    return "<tr><td>" + esc(key) + '</td><td class="num">' + r.events + '</td><td class="num">' + r.tokensBefore + '</td><td class="num">' + r.tokensAfter + '</td><td class="num">' + r.tokensSaved + '</td><td class="num">' + r.savingsPercent + "%</td></tr>";
+    return "<tr><td>" + esc(key) + '</td><td class="num">' + esc(r.events) + '</td><td class="num">' + esc(r.tokensBefore) + '</td><td class="num">' + esc(r.tokensAfter) + '</td><td class="num">' + esc(r.tokensSaved) + '</td><td class="num">' + esc(r.savingsPercent) + "%</td></tr>";
   }).join("");
   return "<table>" + head + body + "</table>";
 }
@@ -192,9 +192,28 @@ export async function buildSummary(eventsPath: string, usagePath: string): Promi
   };
 }
 
+const PAGE_HEADERS = {
+  "content-type": "text/html; charset=utf-8",
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'",
+};
+
+function resolveDashboardPort(): number {
+  const raw = process.env.TOKEN_SKEIN_DASHBOARD_PORT;
+  if (raw === undefined || raw === "") return 8790;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+    console.error(`token-skein: ignoring invalid TOKEN_SKEIN_DASHBOARD_PORT=${raw}`);
+    return 8790;
+  }
+  return parsed;
+}
+
 export async function startDashboard(): Promise<ReturnType<typeof Bun.serve>> {
   const config = await loadConfig();
-  const port = Number(process.env.TOKEN_SKEIN_DASHBOARD_PORT ?? 8790);
+  const port = resolveDashboardPort();
 
   return Bun.serve({
     hostname: "127.0.0.1",
@@ -202,10 +221,16 @@ export async function startDashboard(): Promise<ReturnType<typeof Bun.serve>> {
     async fetch(request) {
       const url = new URL(request.url);
       if (url.pathname === "/api/summary") {
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          return json({ error: "Method not allowed" }, 405);
+        }
         return json(await buildSummary(config.eventsPath, config.economics.usagePath));
       }
       if (url.pathname === "/") {
-        return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8" } });
+        if (request.method !== "GET" && request.method !== "HEAD") {
+          return json({ error: "Method not allowed" }, 405);
+        }
+        return new Response(PAGE, { headers: PAGE_HEADERS });
       }
       return json({ error: "Not found" }, 404);
     },

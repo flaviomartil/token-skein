@@ -100,4 +100,18 @@ describe("loadConfig", () => {
     expect(config.limits.maxRequestBytes).toBe(1048576);
     expect(config.limits.upstreamTimeoutMs).toBe(45000);
   });
+
+  test("ignores __proto__ and constructor keys in config files without prototype pollution", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "token-skein-config-proto-"));
+    const path = join(dir, "config.json");
+    await writeFile(
+      path,
+      '{"schemaVersion":2,"__proto__":{"polluted":true},"compression":{"__proto__":{"polluted":true},"minimumBytes":1234}}',
+      "utf8",
+    );
+    process.env.TOKEN_SKEIN_CONFIG = path;
+    const config = await loadConfig();
+    expect(config.compression.minimumBytes).toBe(1234);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
 });

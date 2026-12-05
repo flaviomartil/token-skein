@@ -162,9 +162,9 @@ function hourBucket(timestamp: string): string | null {
 
 export function aggregate(lines: string[]): DashboardSummary {
   const total = emptyTokenStats();
-  const byKind: Record<string, TokenStats> = {};
-  const byModel: Record<string, TokenStats> = {};
-  const eventCountsByKind: Record<string, number> = {};
+  const byKindMap = new Map<string, TokenStats>();
+  const byModelMap = new Map<string, TokenStats>();
+  const eventCountsByKindMap = new Map<string, number>();
   const seriesByBucket = new Map<string, SeriesPoint>();
 
   let skippedLines = 0;
@@ -188,15 +188,15 @@ export function aggregate(lines: string[]): DashboardSummary {
     }
 
     addEvent(total, ev);
-    const kindStats = byKind[ev.kind] ?? emptyTokenStats();
+    const kindStats = byKindMap.get(ev.kind) ?? emptyTokenStats();
     addEvent(kindStats, ev);
-    byKind[ev.kind] = kindStats;
-    eventCountsByKind[ev.kind] = (eventCountsByKind[ev.kind] ?? 0) + 1;
+    byKindMap.set(ev.kind, kindStats);
+    eventCountsByKindMap.set(ev.kind, (eventCountsByKindMap.get(ev.kind) ?? 0) + 1);
 
     const modelKey = ev.model ?? "unknown";
-    const modelStats = byModel[modelKey] ?? emptyTokenStats();
+    const modelStats = byModelMap.get(modelKey) ?? emptyTokenStats();
     addEvent(modelStats, ev);
-    byModel[modelKey] = modelStats;
+    byModelMap.set(modelKey, modelStats);
 
     if (windowStart === null || ev.timestamp < windowStart) windowStart = ev.timestamp;
     if (windowEnd === null || ev.timestamp > windowEnd) windowEnd = ev.timestamp;
@@ -230,8 +230,12 @@ export function aggregate(lines: string[]): DashboardSummary {
     }
   }
 
-  for (const stats of Object.values(byKind)) finalizeTokenStats(stats);
-  for (const stats of Object.values(byModel)) finalizeTokenStats(stats);
+  for (const stats of byKindMap.values()) finalizeTokenStats(stats);
+  for (const stats of byModelMap.values()) finalizeTokenStats(stats);
+
+  const byKind = Object.fromEntries(byKindMap.entries());
+  const byModel = Object.fromEntries(byModelMap.entries());
+  const eventCountsByKind = Object.fromEntries(eventCountsByKindMap.entries());
 
   const sortedLatency = [...latencySamples].sort((a, b) => a - b);
   const latency: LatencySummary | "unknown" =

@@ -97,6 +97,8 @@ export function migrateConfigSchema(raw: unknown): JsonObject {
   return value as JsonObject;
 }
 
+const BLOCKED_MERGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function merge<T>(base: T, override: unknown): T {
   if (!isObject(base) || !isObject(override)) {
     return (override === undefined ? base : override) as T;
@@ -104,7 +106,8 @@ function merge<T>(base: T, override: unknown): T {
 
   const result: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(override)) {
-    const previous = result[key];
+    if (BLOCKED_MERGE_KEYS.has(key)) continue;
+    const previous = Object.hasOwn(result, key) ? result[key] : undefined;
     result[key] = isObject(previous) && isObject(value) ? merge(previous, value) : value;
   }
   return result as T;

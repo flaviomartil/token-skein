@@ -27,10 +27,19 @@ interface MetricsEventShape {
   estimatedTokensAfter: number;
 }
 
+const KNOWN_KINDS = new Set<OptimizationKind>([
+  "tool-schema",
+  "recoverable-text",
+  "vision",
+  "style",
+  "effort-routing",
+  "shell",
+]);
+
 function validMetricsEvent(value: unknown): MetricsEventShape | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
-  if (typeof record.kind !== "string") return null;
+  if (typeof record.kind !== "string" || !KNOWN_KINDS.has(record.kind as OptimizationKind)) return null;
   if (!isFiniteNumber(record.estimatedTokensBefore)) return null;
   if (!isFiniteNumber(record.estimatedTokensAfter)) return null;
   return {
@@ -81,7 +90,7 @@ export class MetricsRecorder {
       if (code !== "ENOENT") throw error;
     }
     const total = emptyStats();
-    const byKind: Partial<Record<OptimizationKind, KindStats>> = {};
+    const byKindMap = new Map<OptimizationKind, KindStats>();
     let skippedLines = 0;
     for (const line of raw.split(/\r?\n/)) {
       if (!line) continue;
@@ -100,20 +109,21 @@ export class MetricsRecorder {
       const delta = event.estimatedTokensBefore - event.estimatedTokensAfter;
       const saved = delta > 0 ? delta : 0;
       const added = delta < 0 ? -delta : 0;
-      const target = byKind[event.kind] ?? emptyStats();
+      const target = byKindMap.get(event.kind) ?? emptyStats();
       target.events += 1;
       target.estimatedTokensBefore += event.estimatedTokensBefore;
       target.estimatedTokensAfter += event.estimatedTokensAfter;
       target.estimatedTokensSaved += saved;
       target.estimatedTokensAdded += added;
-      byKind[event.kind] = target;
+      byKindMap.set(event.kind, target);
       total.events += 1;
       total.estimatedTokensBefore += event.estimatedTokensBefore;
       total.estimatedTokensAfter += event.estimatedTokensAfter;
       total.estimatedTokensSaved += saved;
       total.estimatedTokensAdded += added;
     }
-    for (const stats of Object.values(byKind)) finalize(stats);
+    for (const stats of byKindMap.values()) finalize(stats);
+    const byKind = Object.fromEntries(byKindMap.entries()) as Partial<Record<OptimizationKind, KindStats>>;
     return { ...finalize(total), skippedLines, byKind };
   }
 }
